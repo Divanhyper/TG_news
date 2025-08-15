@@ -1,0 +1,70 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Byte-compiled / compiled / C extensions
+*.pyo
+*.pyd
+
+# --- Packaging / build ---
+.Python
+build/
+dist/
+.eggs/
+*.egg-info/
+*.egg
+pip-wheel-metadata/
+
+# --- Testing / Coverage ---
+.pytest_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+.cache/
+
+# --- Type checkers ---
+.mypy_cache/
+.pyre/
+.pytype/
+
+# --- Environments ---
+.venv/
+venv/
+ENV/
+env/
+
+# --- Editors / IDE ---
+.vscode/
+.idea/
+
+# --- OS files ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+desktop.ini
+
+# --- Logs ---
+*.log
+
+# --- Databases & data exports ---
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+*.csv
+*.tsv
+*.parquet
+
+# --- Secrets & local config ---
+.env
+.env.*
+!.env.example
+
+# --- Project-specific ---
+.nyt_seen.db
+seen_titles.csv
