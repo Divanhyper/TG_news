@@ -117,7 +117,8 @@ def process_top_stories(
 		for item in items:
 			try:
 				h = _hash_title(item.get("title"))
-				title_db.add(db_path, h)
+				u = item.get("url")
+				title_db.add(db_path, h, u)
 			except Exception:
 				pass
 
@@ -137,9 +138,48 @@ def process_top_stories(
 		if mark_seen:
 			for item in items:
 				try:
-					title_db.add(db_path, item.get("_title_hash"))
+					title_db.add(db_path, item.get("_title_hash"), item.get("url"))
 				except Exception:
 					# ignore DB insert errors
 					pass
+
 		return items
+
+	# Always return items when db_path is not provided
+	return items
+
+
+def ingest_top_stories(
+    api_key: str,
+    *,
+    section: str = "politics",
+    limit: int = 10,
+    db_path: str,
+    timeout: int = 15,
+    retries: int = 3,
+) -> None:
+    """Fetch top stories and store (hash, url) into DB. No return value."""
+    if not db_path:
+        raise ValueError("db_path is required for ingestion")
+
+    section = _validate_section(section)
+
+    data = fetch_top_stories(section=section, api_key=api_key, timeout=timeout, retries=retries)
+    results = data.get("results", []) if isinstance(data, dict) else []
+    if not isinstance(results, list):
+        results = []
+
+    items = simplify_items(results)
+    if isinstance(items, list) and limit and limit > 0:
+        items = items[:limit]
+
+    title_db.init_db(db_path)
+    for item in items:
+        try:
+            h = _hash_title(item.get("title"))
+            u = item.get("url")
+            title_db.add(db_path, h, u)
+        except Exception:
+            # ignore single row failures
+            pass
 
