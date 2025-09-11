@@ -1,0 +1,119 @@
+Блок‑схема (компактная, сверху вниз) (Note: стрелки показывают поток вызовов / данных)
+
+CLI -> main(argv) [main.py] | +-> parse_args(argv) -> args (Namespace) | +-> load_dotenv(override=True) | +-> DB maintenance? (args.db_maintenance) | └─ if reset -> title_db.reset_db(db_path) [prepare_data/title_db.py] | └─ if clear -> title_db.clear(db_path) | └─ exit (0/err) | +-> api_key = getenv("NYT_API_KEY") (error -> exit code 2) | +-> Mode switch (args.mode): ├─ "ingest" -> ingest_top_stories(api_key, section, limit, db_path) [prepare_data/getdata.py] | └─ fetch_top_stories(...) -> HTTP GET NYT -> resp.json() | └─ simplify_items(results) -> items list | └─ title_db.init_db(db); title_db.add(db, hash, url) for each item | └─ print "Ingestion completed" -> return 0 | ├─ "post-db" -> publish_from_db(db_path, limit) [manage_posts/bot.py] | └─ title_db.list_unpublished_urls(db, limit) -> list[str] | └─ for each url: send_message(text) -> HTTP POST to Telegram | └─ on success: title_db.mark_published_by_url(db, url) | └─ return 0 | ├─ "loop" -> while True: | └─ ingest_top_stories(...) (as above) | └─ publish_from_db(...) (as above) | └─ sleep(interval) | ├─ "raw" -> fetch_top_stories(...) -> print raw JSON -> return 0 | └─ "process" (default) or "post-one": └─ output = process_top_stories(api_key, section, limit, db_path, only_new, mark_seen) [prepare_data/getdata.py] - fetch_top_stories(...) -> results - simplify_items(results) -> list of simplified article dicts - if db_path: * title_db.init_db(db) * for item: h = hash_title(title); seen = title_db.exists(db,h) * annotate item["_title_hash"], item["_seen_in_db"] * if only_new and seen -> filter out * if mark_seen -> title_db.add(db,h,url) for returned items - return items (list) └─ if args.mode == "post-one": publish_item(output[0]) [manage_posts/bot.py] - publish_item -> (prefer photo) -> send_photo or send_message -> HTTP POST -> return API response - main prints status └─ json.dumps(output) -> print to stdout -> return 0
+
+Подробный пошаговый разбор (с файлами, вызовами, формами данных, и ошибками)
+
+Вход: запуск
+Команда: python main.py [--mode ...] [--db PATH] [...]
+Файл: main.py — точка входа.
+parse_args
+Функция: parse_args в main.py.
+Возвращает: argparse.Namespace с полями (пример): section, limit, db_path, db_filter, mode, db_maintenance, interval.
+Формат: args.mode ∈ {"raw","process","ingest","post-db","post-one","loop"}.
+Загрузка конфигурации
+load_dotenv(override=True) загружает .env в окружение.
+Затем api_key = os.getenv("NYT_API_KEY"). Если пусто — печать ошибки и exit 2.
+DB maintenance (опционально)
+Если args.db_maintenance:
+Проверка: args.db_path обязателен.
+title_db.reset_db(db_path) или title_db.clear(db_path).
+Файл: title_db.py.
+Поведение: reset -> DROP TABLE и CREATE; clear -> DELETE FROM seen_titles.
+Основная ветвь — три главные группы действий:
+A) Ингест / запись в БД
+
+Вызов: ingest_top_stories(api_key, section, limit, db_path) — файл getdata.py.
+Внутри:
+fetch_top_stories(section, api_key) делает HTTP GET к NYT API (URL: NYT_TOP_STORIES_URL).
+Возвращает JSON (словарь) с ключом "results".
+simplify_items(results) — преобразует каждый NYT item в словарь вида: { "title", "abstract", "byline", "url", "published_date", "section","subsection","item_type","image" }
+Ограничение: items = items[:limit] если limit указан.
+title_db.init_db(db_path) — гарантирует таблицу seen_titles.
+Для каждого item:
+вычисляют хеш _hash_title(item["title"]) (sha256)
+title_db.add(db_path, hash, url) — INSERT OR IGNORE INTO seen_titles
+Таблица схема: (hash TEXT PRIMARY KEY, url TEXT, is_published INTEGER NOT NULL DEFAULT 0).
+Результат: новые URLs добавлены в seen_titles (is_published = 0). Вывод: "Ingestion completed".
+B) Публикация из БД
+
+Вызов: publish_from_db(db_path, limit=...) — файл bot.py.
+Внутри:
+Получает db = _get_db_path(explicit=db_path) (использует ENV_DB_PATH = "POSTS_DB_PATH" если не передан).
+title_db.list_unpublished_urls(db, limit) -> SQL: SELECT url FROM seen_titles WHERE url IS NOT NULL AND is_published = 0 [LIMIT ?]
+Возвращает list[str] (URLs).
+Для каждого url:
+text = _build_message_from_url(url) (simple string).
+send_message(text, token, chat_id) — делает HTTP POST к Telegram sendMessage endpoint.
+В send_message: использует ENV vars TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (или переданные token/chat_id).
+Обрабатывает 429: читает Retry-After, ждёт, повторяет 1 раз.
+resp.raise_for_status() или эксепшн.
+Если отправка успешна (res.get("ok") truthy): title_db.mark_published_by_url(db, url) — SQL: UPDATE seen_titles SET is_published = 1 WHERE url = ?
+Поведение при ошибке: печатает ошибки, продолжает цикл; ошибки при mark_published печатаются как предупреждение.
+Важные детали: send_photo exists — publish_item предпочитает фото, но publish_from_db posts URLs as text via send_message.
+C) Fetch/process + optional single post (old flow)
+
+Вызов: process_top_stories(api_key, section, limit, db_path, only_new, mark_seen) — файл getdata.py.
+Внутри:
+fetch_top_stories -> simplify_items -> items.
+Если db_path:
+title_db.init_db(db_path).
+Для каждого item:
+compute h = _hash_title(title).
+seen = title_db.exists(db_path, h) — SELECT 1 FROM seen_titles WHERE hash = ?.
+annotate item["_title_hash"]=h and item["_seen_in_db"]=seen.
+if only_new and seen -> skip item.
+If mark_seen: for returned items call title_db.add(db_path, h, url) -> stores hash and url.
+Return: list of simplified items (potentially filtered).
+Back in main:
+If args.mode == "post-one": calls publish_item(output[0]) — bot.py.
+publish_item builds caption from title/abstract/byline/url and:
+if image and prefer_photo: send_photo(image, caption) else send_message(caption).
+send_photo / send_message use requests.post to Telegram API, handle 429, raise_for_status(), return JSON.
+Finally: json.dumps(output) printed to stdout.
+DB schema & migration logic
+File: title_db.py.
+Schema enforced in init_db:
+CREATE TABLE IF NOT EXISTS seen_titles (hash TEXT PRIMARY KEY, url TEXT, is_published INTEGER NOT NULL DEFAULT 0)
+If table exists but missing is_published: ALTER TABLE ... ADD COLUMN is_published INTEGER NOT NULL DEFAULT 0
+If schema is inconsistent (not having expected cols), it calls _create_fresh(cur) which drops and recreates table (clears data).
+Functions available:
+add(db_path, hash, url), exists(db_path, hash), list_unpublished_urls(db_path, limit), mark_published_by_url(db, url), mark_published_by_hash(db, hash), count, list_all, reset_db, clear.
+Внешние HTTP взаимодействия
+NYT API: requests.get(NYT_TOP_STORIES_URL.format(section=...)) — в fetch_top_stories.
+Retries and backoff implemented; errors propagate.
+Telegram Bot API: requests.post(api_url(token,"sendMessage"|"sendPhoto"), data=...) in send_message / send_photo.
+429 handling: read Retry-After, sleep(min(max(retry_after,1),10)), retry once.
+Формы данных (ключевые структуры)
+args: Namespace with keys enumerated выше.
+NYT raw response: dict with key "results": list[dict].
+simplified item: dict with keys:
+"title","abstract","byline","url","published_date","section","subsection","item_type","image"
+process_top_stories may add "_title_hash", "_seen_in_db"
+DB row: (hash TEXT PRIMARY KEY, url TEXT, is_published INTEGER)
+Telegram response: dict JSON from API with "ok" key.
+Коды возврата / ошибки
+main returns:
+0 on success (most normal flows).
+1 on processing errors (exceptions during fetch/process/publish).
+2 on usage/config errors (missing NYT_API_KEY, missing --db for DB-required ops).
+Exceptions during publish are caught per-item and logged; loop continues.
+Потенциальные граничные случаи и предостережения
+Если title_db.init_db migrates schema, it may ALTER TABLE or recreate table — recreate clears data.
+If POSTS_DB_PATH not set and db_path not passed, publishing functions raise RuntimeError.
+Rate limits from Telegram handled minimally (single retry).
+process_top_stories mark_seen_on_fetch vs mark_seen semantics — be careful with ordering (could mark items before filtering).
+is_published is distinct from seen (hash presence) — both tracked: seen_titles table holds both hash and is_published flag; duplicates avoided by hash PK.
+If URL duplicates map to same hash? Hash is computed from title only — different URLs with same title would map same hash (edge case).
+Краткое перечисление мест в коде (справка)
+
+main: main.py
+parse_args, main flow, loop mode
+fetch/process/ingest: getdata.py
+fetch_top_stories, simplify_items, process_top_stories, ingest_top_stories
+title DB: title_db.py
+init_db, add, exists, list_unpublished_urls, mark_published_by_url, reset_db, clear
+publishing: bot.py
+send_message, send_photo, publish_item, publish_items, publish_from_db
+article parsing helper (optional): get_article.py
+get_unpublished_article(db_path, mark_published=bool)
